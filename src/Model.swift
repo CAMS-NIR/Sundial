@@ -11,6 +11,13 @@ struct UsageRow {
     let percent: Int          // percentage used; may be >100 (over the limit), the ring clamps itself to one turn
     let resetAt: Date?
     let priority: Int
+    /// What to print in the middle of the dial, when a percentage is not the useful number. Only
+    /// DeepSeek uses it: its balance is money, and "42%" of a prepaid balance is not what anybody
+    /// wants to read off a dial. nil means the ordinary "\(percent)%".
+    var display: String? = nil
+    /// Right-hand column of the breakdown row, when the reset time is not the useful thing to say.
+    /// DeepSeek has no reset — a prepaid balance does not come back — so it shows the money instead.
+    var detail: String? = nil
 }
 
 final class PetModel {
@@ -45,6 +52,10 @@ final class PetModel {
     /// all-models one, or a weekly limit specific to one model — when the latter is tighter it has to be
     /// shown, otherwise it misleads)
     var ringRows: (outer: UsageRow?, inner: UsageRow?) {
+        // DeepSeek reports one figure, so it takes one dial and the top row lays itself out
+        // symmetrically around it. Falling through to the Anthropic matching below would put the
+        // same row on both dials, one of them labelled "5 hours".
+        if let ds = rows.first(where: { $0.label == "DeepSeek" }) { return (nil, ds) }
         let outer = rows.first { $0.label.contains("5 hours") } ?? rows.first
         let weeklies = rows.filter { $0.label.hasPrefix("Weekly") }
         let inner = weeklies.max { $0.percent < $1.percent }

@@ -275,6 +275,43 @@ final class UsageFetcher {
         tick()
     }
 
+    /// The DeepSeek path. Much shorter than the Anthropic one because there is nothing to
+    /// authenticate: the key is read from a file and sent as a bearer token, and that is the whole
+    /// protocol. No OAuth, no refresh, nothing that can expire mid-session.
+    private func fetchDeepSeek(_ config: DeepSeekConfig) {
+        switch DeepSeekAPI.fetchBalance(key: config.key) {
+        case .success(let balance):
+            let row = DeepSeekDay.row(for: balance)
+            DispatchQueue.main.async {
+                self.model.rows = [row]
+                self.model.tier = ""     // no plan tiers here; the heading already names the provider
+                self.model.lastFetch = Date()
+                self.model.loading = false
+                self.model.needsLogin = false
+                // An account with no money left cannot answer, so say so rather than showing a
+                // cheerful nought. `asleep` is not used here: sessions may still be running, and the
+                // sun going grey would claim otherwise.
+                self.model.errorMsg = balance.isAvailable ? nil
+                    : L("DeepSeek balance exhausted", "DeepSeek 余额已用尽")
+                self.model.asleep = false
+                self.finish(retryAfter: self.normalInterval)
+                self.onUpdate?()
+            }
+        case .failure(let err):
+            // A rejected key is the one failure worth slowing down for: it will not fix itself, and
+            // hammering the endpoint with a bad credential is how accounts get throttled.
+            let (msg, retry): (String, TimeInterval) = {
+                switch err {
+                case .rejected: return (L("DeepSeek key rejected", "DeepSeek 密钥被拒绝"), 600)
+                case .http(let code): return (L("DeepSeek error \(code)", "DeepSeek 错误 \(code)"), 120)
+                case .network: return (L("Network unavailable", "网络不可用"), 120)
+                case .malformed: return (L("Unexpected DeepSeek response", "DeepSeek 返回无法解析"), 300)
+                }
+            }()
+            fail(msg, sleep: true, retryAfter: retry)
+        }
+    }
+
     private func finish(retryAfter: TimeInterval) {
         inFlight = false
         nextFetchAt = Date().addingTimeInterval(retryAfter)
@@ -333,6 +370,14 @@ final class UsageFetcher {
     }
 
     private func fetch() {
+        // A configured DeepSeek key means Claude Code has been pointed elsewhere, and Anthropic's
+        // usage endpoint has nothing true to say about this account. Taken before the token is even
+        // resolved: with the backend redirected there may well be no Anthropic credential at all, and
+        // "please sign in" is the wrong thing to show somebody whose setup is working fine.
+        if let ds = DeepSeekConfig.discover() {
+            fetchDeepSeek(ds)
+            return
+        }
         let epoch = tokenGeneration
         let resolved: (token: String, tier: String?, isOwn: Bool, justRefreshed: Bool)
         do {

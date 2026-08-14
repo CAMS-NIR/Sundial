@@ -409,6 +409,52 @@ verified without two running apps:
 swiftc -O tests/snap-check.swift src/Neighbour.swift -o /tmp/snapcheck && /tmp/snapcheck
 ```
 
+### DeepSeek as the source
+
+Point Claude Code at another backend and Sundial's usual reading becomes a lie told confidently: it
+queries Anthropic's usage endpoint, which knows nothing about a DeepSeek account, so the dials show a
+figure with no relation to the billing and no indication that anything is wrong. `DeepSeek.swift`
+takes over whenever a key is configured.
+
+**The key is read from files, not the environment.** The status-line script in `extras/` can read
+`ANTHROPIC_BASE_URL` out of its own environment because Claude Code starts it. Sundial is launched
+from the Finder, which hands it a login environment with none of the user's shell exports in it — a
+`~/.zshrc` line setting the base URL is invisible here. So: `~/.claude/deepseek.key`, or the `env`
+block of `~/.claude/settings.json`.
+
+The Anthropic variables in that block are only trusted once `ANTHROPIC_BASE_URL` says the traffic
+really is going to DeepSeek. Reading them unconditionally would send an Anthropic key to a third
+party — a credential leak, not merely a request that fails. There is a test for it.
+
+**What the arc can mean.** Money has no natural nought-to-a-hundred, so "fraction of allowance used"
+is not available the way it is for the Claude dials. The arc is *the fraction of today's opening
+balance that has been spent*, which resets at midnight — the same daily rhythm the five-hour and
+weekly dials already speak in, so the sun's mood goes on meaning the same kind of thing. The figure
+in the middle is the money left, since that is the number anybody actually wants.
+
+A balance that goes **up** is a top-up, not a refund: the opening moves up to match rather than
+reporting negative spend for the rest of the day. A change of currency throws the opening away —
+subtracting a CNY figure from a USD one produces a number, and that number is nonsense.
+
+**One figure means one dial**, so `ringRows` returns it as the inner one and the top row lays itself
+out symmetrically around the sun (the same `topRow` the Codex build uses). Falling through to the
+Anthropic matching would have put the one row on both dials, one of them labelled "5 hours".
+
+Three things fought over the same word and had to be separated: the dial says `余额` / `Balance`
+because the clear span inside the ring is 35 pt and "DeepSeek" is 38 — widening the box only let it
+run over the stroke instead of truncating. The heading says `DeepSeek usage`. The breakdown row is
+then free to report the day, which is the one thing the dial cannot show.
+
+`tests/deepseek-check.swift` covers all of it against a stub of the documented endpoint — no key
+needed:
+
+```bash
+d=$(mktemp -d) && cp tests/deepseek-check.swift $d/main.swift
+swiftc -O $d/main.swift src/*.swift -o $d/check && $d/check
+```
+
+**Not verified against the live endpoint.** This machine has no DeepSeek key.
+
 ### Minimising
 
 `model.minimised` overrides everything in `expandTargetValue`, hover included —

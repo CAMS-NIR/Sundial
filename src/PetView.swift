@@ -26,9 +26,15 @@ final class PetView: NSView {
     /// broadcast, and later the pull between two of them — has to ask rather than assume.
     var sunCentreInView: NSPoint {
         let card = bounds
+        let e = expandProgress
         let rowMidY = card.minY + 10 + PetView.topRowH / 2
-        // The sun always stays centred, with the two gauges sitting to either side
-        return NSPoint(x: card.midX, y: card.midY + (rowMidY - card.midY) * expandProgress)
+        // Expanded, the sun takes whatever share of the row the dials leave it — the middle with two
+        // of them, one side of a symmetric pair when the source reports a single figure. Collapsed
+        // there is nothing but the sun, so it has to be back in the centre of an 88pt square; both
+        // coordinates interpolate on the same progress rather than switching, or it would jump
+        // sideways as the card folds.
+        return NSPoint(x: card.midX + (card.minX + card.width * topRow.sunFrac - card.midX) * e,
+                       y: card.midY + (rowMidY - card.midY) * e)
     }
     /// Off-switch for the minimise button, used only by `docs/make-demo.swift`.
     /// In the app the button is tied to hover, so it comes and goes with the pointer. A demo clip
@@ -1070,24 +1076,36 @@ final class PetView: NSView {
         isLeft ? .ringLeft : .ringRight
     }
 
+    struct TopRow {
+        var sunFrac: CGFloat
+        /// One entry per dial actually present, left to right.
+        var dials: [(row: UsageRow, isLeft: Bool, frac: CGFloat, slot: Int)]
+    }
+
+    var topRow: TopRow {
+        let rings = model.ringRows
+        switch (rings.outer, rings.inner) {
+        case let (.some(o), .some(i)):
+            return TopRow(sunFrac: 0.5, dials: [(o, true, 0.17, 0), (i, false, 0.83, 1)])
+        case let (.some(o), .none):
+            return TopRow(sunFrac: 0.68, dials: [(o, true, 0.32, 0)])
+        case let (.none, .some(i)):
+            return TopRow(sunFrac: 0.32, dials: [(i, false, 0.68, 1)])
+        case (.none, .none):
+            return TopRow(sunFrac: 0.5, dials: [])
+        }
+    }
+
     private func drawGauges(in card: NSRect, midY: CGFloat, scale: CGFloat = 1) {
         let r: CGFloat = 21 * scale
         let lw: CGFloat = 5 * scale
-        let rings = model.ringRows
-        // left gauge — sun — right gauge, centred in three equal parts
-        let gauges: [(UsageRow?, String, CGFloat)] = [
-            (rings.outer, L("5 hours", "5 小时"), card.minX + card.width * 0.17),
-            (rings.inner, weeklyShortName(rings.inner), card.maxX - card.width * 0.17),
-        ]
-        for (k, g) in gauges.enumerated() {
-            let (row, name, cx) = g
+        for d in topRow.dials {
+            let row = d.row
+            let name = row.label == "DeepSeek" ? L("Balance", "余额")
+                     : d.isLeft ? L("5 hours", "5 小时") : weeklyShortName(row)
+            let cx = card.minX + card.width * d.frac
             let center = NSPoint(x: cx, y: midY)
-            guard let row else {
-                drawArc(center: center, radius: r, lineWidth: lw,
-                        from: 0, to: 360, color: NSColor.labelColor.withAlphaComponent(0.14))
-                continue
-            }
-            let shown = ringShown[k]
+            let shown = ringShown[d.slot]
             drawArc(center: center, radius: r, lineWidth: lw,
                     from: 0, to: 360, color: NSColor.labelColor.withAlphaComponent(0.14))
             if shown > 0.002 {
@@ -1096,20 +1114,15 @@ final class PetView: NSView {
                 // what reads as clockwise on screen (checked frame by frame with off-screen rendering)
                 drawArc(center: center, radius: r, lineWidth: lw,
                         from: -90, to: -90 + 360 * Double(shown),
-                        color: gaugeAccent(isLeft: cx < card.midX), round: true)
+                        color: gaugeAccent(isLeft: d.isLeft), round: true)
             }
             // 11pt text has a line height of about 13pt, and the number box used to start at midY-10 with
             // the label box at midY+3, so they met exactly end to end and the two lines of text were stuck
             // together. Moved the whole thing up and left a 2.6pt gap
-            drawText("\(row.percent)%",
+            drawText(row.display ?? "\(row.percent)%",
                      in: NSRect(x: cx - 22, y: midY - 13, width: 44, height: 14),
                      font: .monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
                      color: .labelColor, align: .center)
-            // 34pt, not 44, and 8pt rather than 9. Measured: the clear span inside the ring at the
-            // label's height is 35.0pt, while "5 hours" at 9pt is 33.2 — under a point of margin
-            // each side, which is why it looked glued to the arc. "Routines" at 9pt is 38.2 and
-            // simply ran over the stroke. At 8pt everything except Routines clears comfortably, and
-            // the narrower box makes that one truncate rather than overflow.
             drawText(name, in: NSRect(x: cx - 17, y: midY + 2.6, width: 34, height: 11),
                      font: .systemFont(ofSize: 8),
                      color: .secondaryLabelColor, align: .center)
@@ -1279,7 +1292,9 @@ final class PetView: NSView {
         let innerW = card.width - 26
         var y = startY
 
-        drawText(L("Claude usage", "Claude 用量"), in: NSRect(x: innerX, y: y, width: innerW * 0.6, height: 13),
+        drawText(model.rows.contains { $0.label == "DeepSeek" }
+                 ? L("DeepSeek usage", "DeepSeek 用量") : L("Claude usage", "Claude 用量"),
+                 in: NSRect(x: innerX, y: y, width: innerW * 0.6, height: 13),
                  font: .systemFont(ofSize: 9.5, weight: .semibold),
                  color: .labelColor)
         if !model.tier.isEmpty {
@@ -1330,7 +1345,7 @@ final class PetView: NSView {
                      in: NSRect(x: innerX + innerW - 86, y: y, width: 32, height: 14),
                      font: .monospacedDigitSystemFont(ofSize: 9.5, weight: .medium),
                      color: .labelColor, align: .right)
-            drawText(compactReset(row.resetAt),
+            drawText(row.detail ?? compactReset(row.resetAt),
                      in: NSRect(x: innerX + innerW - 52, y: y, width: 52, height: 14),
                      font: .systemFont(ofSize: 9.5),
                      color: .secondaryLabelColor, align: .right)

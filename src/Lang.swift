@@ -35,6 +35,10 @@ extension UsageRow {
     /// first time these strings were changed. So the label stays English for ever, and only this
     /// property is ever drawn.
     var displayLabel: String {
+        // Not only for Chinese. The dial above says what is left and the heading says who it is
+        // with, so repeating either here would waste the one line the breakdown has. What is left
+        // to report is the day: the percentage and the figure beside it are both today's spend.
+        if label == "DeepSeek" { return appLang == .zh ? "今日花费" : "Spent today" }
         guard appLang == .zh else { return label }
         if label == "5 hours" { return "5 小时" }
         if label == "Weekly · all models" { return "每周 · 全部模型" }
