@@ -270,6 +270,9 @@ src-windows/                Windows build (C# + Avalonia)
   └ tests/
      ├ LiveCheck/           runs the core layer against real local transcripts
      └ RenderCheck/         renders offscreen to PNG for frame-by-frame comparison with macOS
+extras/statusline/          Sundial for the status line — DeepSeek balance inside Claude Code
+  ├ sundial-statusline.py   the script; no dependencies beyond python3
+  └ test.py                 14 checks against a stub of DeepSeek's balance endpoint
 dist/                       packaged builds produced by `./build.sh share`
 docs/                       images used by this README
   └ make-demo.swift         offscreen frame-by-frame renderer for the demo GIFs
@@ -281,6 +284,26 @@ Both platforms share the same shape parameters and behavioural logic; fifteen
 key constants are compared item by item to keep them in step.
 
 ---
+
+## Other providers
+
+If you point Claude Code at a different backend — `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic`
+and a DeepSeek key, say — **the two usage dials stop meaning anything.** They read Anthropic's usage
+endpoint, which knows nothing about a DeepSeek account, so what they show has no relation to what you
+are actually being billed for. The session half keeps working: it reads local transcripts and does not
+care who served the response.
+
+`extras/statusline/` covers that case on the surface where it matters. It is the same idea as the pet —
+read an allowance, show what is left — for DeepSeek, printed into Claude Code's own status bar:
+
+```
+Opus │ 8% ctx │ DeepSeek ¥107.55 · session −¥2.45 · today −¥12.80
+```
+
+Two things about DeepSeek are worth knowing before expecting more of it: there is **no "tokens
+remaining"** (the only account endpoint returns a money balance — billing is pay-as-you-go, cost is
+tokens × price), and there is **no spend endpoint at all**, so spend can only be derived by watching
+the balance fall. See `extras/statusline/README.md`.
 
 ## Data and privacy
 
