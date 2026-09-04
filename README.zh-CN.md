@@ -3,7 +3,7 @@
 *[English](README.md) · 简体中文*
 
 一只停在桌面上的小太阳，显示 Claude Code 的实时会话状态和用量限额。
-macOS 与 Windows 双平台。
+macOS 与 Windows 双平台，数字也能戴到 [Apple Watch](#戴在手腕上) 上。
 
 **不需要订阅也能用**——会话状态那半边读的是本地文件，装上就能看；
 只有两个用量圈需要 Claude Max / Pro。
@@ -144,7 +144,8 @@ xattr -dr com.apple.quarantine /Applications/Sundial.app
 - 省电：空闲降到 24fps，磁盘轮询也放慢。**但有会话在跑的时候它是持续占
   CPU 的**——满帧自绘加 0.8 秒一次的记录轮询，实测约占一个核的三分之一
   （macOS 上 28–37%）。笔记本上会在活动监视器里排得比较靠前。
-  macOS 版在显示器休眠时会完全停下；Windows 版目前做不到这一点
+  macOS 版在显示器休眠时绘制完全停下，记录轮询降到 15 秒一次；如果没有手表在读，
+  轮询也一并停掉。Windows 版目前这些都做不到
 
 ---
 
@@ -190,6 +191,14 @@ cd src
 ./icon/make-icons.sh          # 浅色底
 ./icon/make-icons.sh dark     # 深色底
 
+# Apple Watch，以及带 iCloud 的 Mac 版（需要 Xcode、XcodeGen 和一个开发者团队）
+cd src-watch
+./build.sh mac          # 带 iCloud 权限签名的 Mac 版 → ../Sundial.app
+./build.sh watch        # 手表 app 装到配对的 Apple Watch（需开开发者模式）
+./build.sh sim          # 模拟器里跑手表 app，用示例数据，并截图
+./build.sh testflight   # 归档并上传手表 app 到 App Store Connect（TestFlight）
+./build.sh project      # 只重新生成 Sundial.xcodeproj，用 Xcode 打开
+
 # Windows 版（在 macOS 上交叉编译，需要 .NET 10 SDK：brew install dotnet）
 cd src-windows
 ./build.sh x64           # win-x64
@@ -212,13 +221,21 @@ src/                       macOS 版（Swift + AppKit）
   ├ Usage.swift             用量接口解析与取数调度
   ├ Auth.swift              OAuth PKCE 与令牌存储
   ├ Model.swift / Theme.swift / Lang.swift
+  ├ Snapshot.swift          手腕副本：传给手表的内容（只依赖 Foundation，两端共用）
+  ├ Wrist.swift             把手腕副本写进 iCloud 键值存储
   └ icon/                   图标生成器
+src-watch/                  Apple Watch app + 复杂功能，以及两个平台共用的 Xcode 工程
+  ├ project.yml             XcodeGen 描述：Mac 版（来自 src/）、手表 app、小组件、上传用的 iOS 壳
+  ├ Watch/ · Widget/        SwiftUI 手表 app 和 WidgetKit 复杂功能
+  ├ Shared/                 存储读取、配色、示例数据
+  └ build.sh                构建、签名、装到配对的手表上
 src-windows/                Windows 版（C# + Avalonia）
   ├ src/Sundial.Core/       纯逻辑，不依赖 UI —— 可在 macOS 上跑测试
   ├ src/Sundial.App/        Avalonia 界面
   └ tests/
      ├ LiveCheck/           拿本机真实记录跑 Core 层
      └ RenderCheck/         离屏渲染成 PNG，与 macOS 版逐帧比对
+tests/                      独立检查：吸附几何、DeepSeek 解析、手腕副本
 docs/                       README 用图
   └ make-demo.swift        离屏逐帧渲染演示 GIF（不是录屏，重跑结果一致）
 NOTES.md                     维护说明：设计决定与踩过的坑
@@ -227,6 +244,64 @@ NOTES.md                     维护说明：设计决定与踩过的坑
 两个平台共用同一套造型参数与行为逻辑，15 项关键常量逐个比对保持一致。
 
 ---
+
+## 戴在手腕上
+
+<a id="apple-watch"></a>
+
+<p align="center">
+  <img src="docs/watch-sim.png" width="211"
+       alt="模拟器里的手表 app：两个仪表 42% 与 71%，下面一张会话卡片正在等你回答">
+</p>
+
+同样的数字，放到 Apple Watch 上：两个仪表、会话列表，外加一个表盘复杂功能。
+这是一个独立的手表 app（没有 iPhone 那一半），装好之后不用配置任何东西——
+活都是 Mac 在干。
+
+**原理。** 手表碰不到 Sundial 读的任何东西：用量令牌在 Mac 的钥匙串里，
+登录流程要从浏览器粘贴一个 code，手表没有浏览器；会话记录是 `~/.claude`
+下的文件。所以 Mac 仍然是唯一的读取方，它每隔一分钟左右把一份很小的摘要——
+百分比、重置时间、会话标题、上下文数字，**永远不含令牌**——写进你 Apple ID
+名下的 iCloud 键值存储，手表 app 从那里读。中间不经过我们的任何服务器，
+不用注册账号，也不用指向任何地址。
+
+**显示什么。** 两个仪表，中间是那个小太阳——和 Mac 上是同一个：光芒朝更紧的那侧
+仪表呼吸、尖端染上那侧的颜色，身体随用量加深、表情随用量变差，没会话时变灰打盹，
+有会话等你回答时慢慢亮起来——然后是套餐名、每个运行中或未读的会话一张卡片（标题、
+在干什么、实时的本轮计时、上下文仪表），以及是哪台 Mac 在什么时候写的。
+太阳只在 app 显示在屏幕上时才动。
+超过八分钟没有新写入，数字会变暗，上面一行提示 Mac 最后一次更新是什么时候——
+Mac 睡了就不会再写，把冻住的数字当成当前值来显示是骗人。
+
+**复杂功能**有圆形、角落、矩形、单行四种。WidgetKit 按自己的预算刷新
+（最快也就十五分钟左右一次），所以表盘上的是「差不多」，实时的画面在 app 里；
+打开 app 也会立刻刷新复杂功能。
+
+**需要什么。**
+
+- 用 Xcode 工程构建的 Mac 版（`src-watch/build.sh mac`），它带 iCloud 权限签名。
+  `src/build.sh` 构建出来的版本写不了 iCloud，会在日志里说一句，其余一切照旧。
+- Mac 和手表（通过它的 iPhone）登录同一个 Apple ID，并打开 iCloud 云盘。
+- watchOS 10 或更新。
+
+**装到自己的手表上**需要 Apple Developer 会员（iCloud 权限绑在团队上），
+并在手表上打开开发者模式（设置 › 隐私与安全性 › 开发者模式）。然后：
+
+```bash
+cd src-watch
+./build.sh          # 带 iCloud 的 Mac 版 → ../Sundial.app，手表 app 装到配对的手表上
+```
+
+第一次运行会把 App ID 连同 iCloud 能力注册好，并把你的 Mac 和手表登记为开发设备。
+如果 Xcode 连不上手表（Wi-Fi 上的调试通道不太可靠），走 TestFlight：
+`./build.sh testflight` 归档并上传，iPhone 上的 TestFlight 再把它装到手表上。
+这需要先在 App Store Connect 建一条 app 记录（平台选 iOS，Bundle ID
+`com.cams-nir.sundial.watch`）——App Store Connect 没有 watchOS 这个平台，
+watch-only app 是作为一个没有代码的 iOS 壳、把手表 app 嵌在里面上传的，
+Xcode 自己的模板也是这么做的。
+
+要分享给别人，用同一个团队通过 TestFlight 或商店分发两端：对方的 Mac 写自己的
+iCloud，对方的手表读自己的 iCloud，什么都不用设置。
 
 ## 数据与隐私
 
@@ -250,6 +325,8 @@ NOTES.md                     维护说明：设计决定与踩过的坑
 - 登录令牌只存在本地：macOS 在应用支持目录（权限 0600），
   Windows 用 DPAPI 加密（只有你的账户能解开）
 - 除了下面那个用量接口，不向任何地方发送数据；没有统计，没有崩溃收集
+- 手表版会把[戴在手腕上](#戴在手腕上)一节说的那份摘要写进**你自己的** iCloud：
+  百分比、重置时间、会话标题、上下文数字。令牌不会，任何消息正文也不会
 
 ---
 

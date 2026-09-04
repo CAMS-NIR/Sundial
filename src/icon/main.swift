@@ -6,7 +6,11 @@ let coralLight = NSColor(srgbRed: 0.914, green: 0.596, blue: 0.451, alpha: 1)
 let coralDeep  = NSColor(srgbRed: 0.769, green: 0.404, blue: 0.271, alpha: 1)
 let faceDark   = NSColor(srgbRed: 0.145, green: 0.106, blue: 0.086, alpha: 1)
 
-func render(size: Int, small: Bool, dark: Bool, path: String) {
+/// `fullBleed` is the watch icon: watchOS masks every icon to a circle itself, so the plate fills the
+/// whole canvas with no rounded corners and no padding, and the sun sits a little larger inside the
+/// circle that will be left. The mac icon's transparent margins would otherwise show as a clipped
+/// rounded square inside the circle.
+func render(size: Int, small: Bool, dark: Bool, path: String, fullBleed: Bool = false) {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
@@ -15,8 +19,10 @@ func render(size: Int, small: Bool, dark: Bool, path: String) {
     let U = CGFloat(size) / 1024.0            // 1024 is the design baseline
 
     // The macOS icon canvas: an 824×824 rounded square, centred, with padding all round
-    let plate = NSRect(x: 100 * U, y: 100 * U, width: 824 * U, height: 824 * U)
-    let plateShape = NSBezierPath(roundedRect: plate, xRadius: 185 * U, yRadius: 185 * U)
+    let plate = fullBleed ? NSRect(x: 0, y: 0, width: 1024 * U, height: 1024 * U)
+                          : NSRect(x: 100 * U, y: 100 * U, width: 824 * U, height: 824 * U)
+    let plateShape = fullBleed ? NSBezierPath(rect: plate)
+                               : NSBezierPath(roundedRect: plate, xRadius: 185 * U, yRadius: 185 * U)
     // The dark version's plate uses a warm dark brown rather than a neutral black: the sun is a warm coral,
     // and a cold black next to it looks muddy
     let plateTop = dark ? NSColor(srgbRed: 0.180, green: 0.137, blue: 0.122, alpha: 1)
@@ -26,7 +32,7 @@ func render(size: Int, small: Bool, dark: Bool, path: String) {
     NSGradient(starting: plateTop, ending: plateBot)!.draw(in: plateShape, angle: -90)
 
     let cx = plate.midX, cy = plate.midY
-    let s = (small ? 7.5 : 7.05) * U                          // overall scale of the sun (it is 0.44 in PetView)
+    let s = (fullBleed ? 8.4 : small ? 7.5 : 7.05) * U         // overall scale of the sun (it is 0.44 in PetView)
     let rayCount = 9
     (dark ? NSColor(srgbRed: 0.831, green: 0.463, blue: 0.325, alpha: 1) : coralDeep).setFill()
     for i in 0..<rayCount {
@@ -79,6 +85,12 @@ let entries: [(Int, Bool, String)] = [
     (256, false, "icon_256x256"), (512, false, "icon_256x256@2x"),
     (512, false, "icon_512x512"), (1024, false, "icon_512x512@2x"),
 ]
+// `watch <path>`: only the watch icon, one 1024 px full-bleed PNG, written to the given path.
+if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "watch" {
+    render(size: 1024, small: false, dark: false, path: CommandLine.arguments[2], fullBleed: true)
+    print("ok")
+    exit(0)
+}
 for (px, small, name) in entries {
     render(size: px, small: small, dark: false, path: "Sundial.iconset/\(name).png")
     render(size: px, small: small, dark: true,  path: "Sundial-dark.iconset/\(name).png")
