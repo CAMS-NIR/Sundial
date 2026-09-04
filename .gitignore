@@ -27,3 +27,11 @@ src/Sundial.icns
 # Your own video working directory; it does not go into the repo
 视频/
 *.mp4
+
+# The Xcode project is generated from src-watch/project.yml (`cd src-watch && ./build.sh project`);
+# the generated tree churns on every XcodeGen release and carries the version number baked in.
+src-watch/Sundial.xcodeproj/
+src-watch/*/Info.plist
+src-watch/*/*.entitlements
+xcuserdata/
+DerivedData/

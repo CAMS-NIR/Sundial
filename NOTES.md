@@ -127,6 +127,11 @@ Nine Swift files under `src/`, about 3,800 lines in total.
 | `Activity.swift` | 610 | Session watcher: reads Claude Code transcripts for busy/idle, turn timing, context consumption |
 | `App.swift` | 871 | Window, Liquid Glass, menus, sign-in flow, power and accessibility switches |
 | `PetView.swift` | 1326 | All drawing and animation state (sun, dials, session blocks, hover detail, accessibility element tree) |
+| `Snapshot.swift` | 130 | The wrist copy: what crosses to the watch. Foundation only; compiled into all three targets |
+| `Wrist.swift` | 100 | Writes the wrist copy to iCloud's key-value store, with the write policy and the entitlement check |
+
+`src-watch/` holds the Apple Watch app, its complications, and the XcodeGen spec
+that builds them together with the Mac app (see *The wrist copy* in section 5).
 
 `src/icon/` is a standalone icon generator (`make-icons.sh` + `main.swift`). Its
 geometry is copied from the sun part of `drawPet`, so changing the shape of the
@@ -152,7 +157,8 @@ PetView.rayPullCap   = 18     // cap once both forces are summed
   60 s. Failures back off by error type (timeout 90 s / network 90 s /
   rate-limited 300 s / 403 ten minutes / awaiting sign-in 3600 s).
 - Sessions: the disk is polled every 0.8 s while the window is visible, every
-  5 s when it is not.
+  5 s when it is not, and every 15 s while the display sleeps with the wrist copy
+  enabled (stopped entirely when it is not).
 - Animation: 60 fps while busy or interacting, 24 fps for plain breathing and
   blinking; everything stops when the display sleeps, disk polling included.
 
@@ -766,9 +772,123 @@ radius (`max(w,h)×0.62 = 54.6`) exceeded the 88 pt window's inscribed radius of
 inexplicably shooting out". The whole thing (`rippleStart` / `lastSeenFetch` /
 `drawRefreshRipple`) is gone from both platforms.
 
+### The wrist copy (Apple Watch)
+
+**Why iCloud's key-value store.** The watch has no route to anything Sundial
+reads: the token sits in the Mac's Keychain, sign-in pastes a code from a
+browser, the transcripts are local files. So the Mac remains the only reader and
+publishes a digest, and the question was only the channel. `NSUbiquitousKeyValueStore`
+needs no server, no account of ours and nothing for another person to configure,
+and both watchOS (9+) and the widget extension can open it. CloudKit would have
+given push, at the price of a container, a schema and a lot more code; a server
+of our own would have meant a secret to hand out. Both were declined.
+
+**Three entitlements, one string.** Mac app, watch app and widget all carry
+`com.apple.developer.ubiquity-kvstore-identifier =
+$(TeamIdentifierPrefix)com.cams-nir.sundial`. The identifier is the whole link;
+a different string on either side is not an error anybody sees, it is three
+apps looking at three empty stores.
+
+**Two Mac builds now exist.** `src/build.sh` still compiles with swiftc and
+ad-hoc signs, and that build cannot carry the iCloud entitlement (a restricted
+entitlement needs a provisioning profile, which needs a team). The Xcode project
+under `src-watch/` builds the same sources with automatic signing and gets the
+profile embedded. `WristPublisher` checks the entitlement once at launch with
+`SecTaskCopyValueForEntitlement` and, without it, never touches the store —
+otherwise the framework logs a complaint and a JSON encode is paid for on every
+poll for nothing. Each build says which it is in one `NSLog` line
+(`wrist: iCloud key-value store open` / `wrist: no iCloud entitlement…`).
+
+**Write policy.** The store is for data that changes now and then, and Apple
+throttles apps that stream into it. Sessions are polled at 0.8 s, so `publish`
+is called constantly; it builds the snapshot, compares it to the last one with
+context tokens rounded to whole percent (a running turn moves `ctxTokens` on
+every poll), and writes only when the content differs and 15 s have passed, or
+every 300 s regardless as a heartbeat. The heartbeat is what lets the watch
+tell "quiet" from "gone": past eight minutes without a write the watch dims the
+figures under "last wrote N min ago".
+
+**The turn timer is not in the payload.** The snapshot carries `since`, and the
+watch counts from it with `Text(_, style: .timer)`. Shipping an elapsed figure
+would have meant rewriting the store once a second, which is exactly the
+streaming the policy forbids.
+
+**Info.plist now reads `$(MARKETING_VERSION)`.** Xcode expands build settings in
+the plist at copy time; `src/build.sh` overwrites the same two keys with
+PlistBuddy as it always did, so both builds get the number from `VERSION`
+(`src-watch/build.sh` exports it into the environment before XcodeGen runs, and
+XcodeGen substitutes `${VERSION}` in `project.yml`).
+
+**A watch-only app goes to App Store Connect inside an iOS app with no code.**
+An archive of the watch app alone is exported by Xcode only for ad hoc,
+enterprise and development — the Organizer offers no App Store Connect or
+TestFlight, and `-exportArchive` says the method is not one of
+`{release-testing, enterprise, debugging}`, with nothing in the logs about why.
+The distribution framework's `IDEArchiveWatchOnlyAppContainer` and Xcode's own
+"Watch-only App" template are the explanation: the template is an iOS stub of
+product type `application.watchapp2-container` embedding the watch app in
+`Watch/`, with the watch app `SKIP_INSTALL = YES` (which is why XcodeGen sets
+that by default) and bundle ids chained `stub` → `stub.watchkitapp` →
+`stub.watchkitapp.widget`. `SundialWatchStub` in project.yml is that stub; the
+App Store Connect record is made against its id, platform iOS. Uploading the
+stub archive worked first time.
+
+**xcodebuild's borrowed account session is not reliable.** The Mac profile was
+created from the command line at 14:32; forty minutes later every target said
+"No Accounts" until the account was signed in again in Xcode. An App Store
+Connect API key (`ASC_KEY_ID` / `ASC_ISSUER_ID` / `ASC_KEY_PATH` in
+`src-watch/build.sh`) takes the session out of the picture.
+
+**Xcode's debug connection to the watch is Wi-Fi only** and was never
+established here ("Timed out while attempting to establish tunnel"), with the
+Mac on Ethernet and no Wi-Fi. TestFlight needs none of it.
+
+**A dark screen stopped meaning nobody was looking.** Session polling used to be
+switched off outright when the displays slept, which was right while the pet was
+the only consumer. The usage fetch kept running, though, and it publishes the
+wrist copy — so the watch received a snapshot whose session half was frozen at
+the moment the screen went dark, under a `writtenAt` that kept refreshing every
+60 seconds. A turn that had finished still read as *thinking*, its timer climbing
+(the watch counts from `since` itself), and the watch's own eight-minute
+"the Mac has gone quiet" guard never fired, because the Mac had not gone quiet —
+only its eyes had. That is the exact scenario a wrist is for: a long task running
+with the display timed out. `startActivityTimer` now picks one of three cadences
+and only stops when nothing is listening: 0.8 s on screen, 5 s off screen,
+`WristPublisher.minInterval` (15 s) with the display asleep and the wrist copy
+enabled. Faster than that would be pointless — anything noticed sooner could not
+be written out sooner.
+
+**The sun on the watch is a Canvas driven by the clock.** `SunView` copies
+`drawPet`'s geometry and rules (rays pulled by the dials, tip tint, body
+deepening, mood, ✖ eyes, z's, waiting pulse) but keeps no per-frame state: every
+value is a function of the current time and of the moment the last state
+change happened (`onChange` stamps a date; transitions ease from it). That is
+what lets it live inside `TimelineView(.animation)`, which stops the moment the
+app leaves the screen, so the animation costs nothing on a lowered wrist. The
+frame rate is capped at 30.
+
+**The watch icon is full-bleed.** watchOS masks icons to a circle itself; the
+mac icon's transparent margins would show as a clipped rounded square inside
+that circle. `icon/main.swift watch <path>` renders the plate over the whole
+canvas with the sun a little larger.
+
+**Verified so far:** the Mac build carries the entitlement and the embedded
+profile, opens the store and writes the first copy (369 bytes) at launch; the
+watch sources type-check against the watchOS 26.5 SDK; `tests/wrist-check.swift`
+covers the wire format, dial assignment, format-version refusal, change
+detection and the write policy (21 checks). **Not yet verified on the watch
+itself:** see section 7.
+
+---
+
 ## 7. Current state and outstanding work
 
 ### Found and fixed
+
+- **Sessions froze on the watch whenever the Mac's display slept**, while the
+  timestamp went on refreshing — see *A dark screen stopped meaning nobody was
+  looking* in section 5. Found by reading, not by seeing it: the watch says
+  something plausible in that state, which is what made it worth checking.
 
 A four-angle regression sweep (with per-finding adversarial verification)
 confirmed and fixed:
@@ -796,9 +916,16 @@ platforms and all agree.
 
 ### Still unverified
 
-- `dist/Sundial.zip` is an ad-hoc signed `share` build and is **not notarised**
-  (only a free Apple Development certificate is available, which cannot produce a
-  Developer ID signature).
+- **The watch end of the wrist copy.** The Mac side writes to the store; whether
+  the watch app reads it back through iCloud, how long the first sync takes, and
+  how the four complication families actually look on a face have not been seen
+  on hardware. The app runs in the simulator with sample figures
+  (`docs/watch-sim.png`), and build 202609041613 was uploaded to App Store
+  Connect for TestFlight; whether it installs and syncs on the watch is the
+  next thing to see.
+- `dist/Sundial.zip` is an ad-hoc signed `share` build and is **not notarised**.
+  A Developer ID certificate is now within reach (the team is a paid one), so
+  `src/build.sh release` can be tried.
 - macOS: VoiceOver actually speaking the interface, Intel hardware, and macOS
   13/14/15 have none of them been run on real machines.
 - Windows: **the sign-in dialogue has been verified on real hardware** (confirmed

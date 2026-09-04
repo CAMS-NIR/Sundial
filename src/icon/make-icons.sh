@@ -3,6 +3,7 @@
 #
 #   ./make-icons.sh          light background (the default, the one that goes into the app)
 #   ./make-icons.sh dark     dark background
+#   ./make-icons.sh watch    only the Apple Watch icon, into src-watch/Watch/Assets.xcassets
 #
 # Note: the traditional macOS .icns does not switch automatically with the system's light/dark
 # appearance — what can switch is the .icon format in macOS 26, and that can only be made with
@@ -14,6 +15,13 @@
 # So this is a manual switch instead: once you have switched, just run build.sh once.
 set -e
 cd "$(dirname "$0")"
+if [[ "${1:-}" == "watch" ]]; then
+  swiftc -O -o .gen main.swift
+  ./.gen watch ../../src-watch/Watch/Assets.xcassets/AppIcon.appiconset/icon.png
+  rm -f .gen
+  echo "✓ Watch icon written to src-watch/Watch/Assets.xcassets/AppIcon.appiconset/icon.png"
+  exit 0
+fi
 rm -rf Sundial.iconset Sundial-dark.iconset
 mkdir -p Sundial.iconset Sundial-dark.iconset
 swiftc -O -o .gen main.swift

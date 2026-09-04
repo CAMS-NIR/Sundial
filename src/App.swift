@@ -40,6 +40,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var animTimer: Timer?
     var fetchTimer: Timer?
     let watcher = ActivityWatcher()
+    /// The wrist copy: writes a digest of the model to iCloud for the watch app. Off in builds
+    /// without the iCloud entitlement (see Wrist.swift).
+    let wrist = WristPublisher()
     var activityTimer: Timer?
     private var activityPolling = false
     /// The other sun, if it is running. Both builds broadcast on the same channel, so this is how
@@ -169,8 +172,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         fetcher = UsageFetcher(model: model)
         fetcher.onUpdate = { [weak self] in
-            self?.adjustWindowHeight()
-            self?.petView.needsDisplay = true
+            guard let self else { return }
+            self.adjustWindowHeight()
+            self.petView.needsDisplay = true
+            self.wrist.publish(self.model)
         }
 
         applyAccessibilitySettings()
@@ -186,8 +191,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self else { return }
                 self.screensAsleep = true
                 self.setAnimating(false, fps: 0)
-                self.activityTimer?.invalidate()   // stop the disk polling too while the screen is off
-                self.activityTimer = nil
+                // The disk polling is **not** stopped outright any more. A dark screen used to mean
+                // nobody was looking; with the wrist copy it does not, and stopping the poll while the
+                // usage fetch carried on writing produced the worst possible combination — session
+                // state frozen at the moment the screen went dark, under a timestamp that kept
+                // refreshing, so the watch showed a finished turn as still thinking with the timer
+                // climbing, and its own "the Mac has gone quiet" guard never fired because the Mac had
+                // not. startActivityTimer drops to the slow rate instead, or stops if nothing is listening.
+                self.startActivityTimer()
             }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) {
@@ -426,14 +437,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         animTimer = anim
     }
 
+    /// Three cadences, chosen by who can actually see the result:
+    ///   on screen                        0.8 s — the card is being looked at
+    ///   off screen, display awake        5.0 s — cuts disk I/O; a glance is one hover away
+    ///   display asleep, watch listening   15 s — nothing to draw here, but the wrist copy is still
+    ///                                           being read. There is no point going faster than the
+    ///                                           rate that copy is written at (WristPublisher.minInterval):
+    ///                                           anything found sooner could not be passed on anyway.
+    ///   display asleep, nothing listening  off — what this did before there was a watch
     private func startActivityTimer() {
         activityTimer?.invalidate()
-        // When the window isn't visible, slow the polling to 5 seconds to cut down disk I/O
-        let visible = NSApp.occlusionState.contains(.visible)
-        let t = Timer(timeInterval: visible ? 0.8 : 5.0, repeats: true) { [weak self] _ in
+        activityTimer = nil
+        let interval: TimeInterval, tol: TimeInterval
+        if screensAsleep {
+            guard wrist.enabled else { return }
+            (interval, tol) = (WristPublisher.minInterval, 5)
+        } else if NSApp.occlusionState.contains(.visible) {
+            (interval, tol) = (0.8, 0.2)
+        } else {
+            (interval, tol) = (5.0, 1.5)
+        }
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             self?.pollActivity()
         }
-        t.tolerance = visible ? 0.2 : 1.5
+        t.tolerance = tol
         RunLoop.main.add(t, forMode: .common)
         activityTimer = t
     }
@@ -456,6 +483,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.model.sessions = s
                 self.adjustWindowHeight()   // a change in the number of session blocks changes the height
                 self.petView.needsDisplay = true
+                self.wrist.publish(self.model)
             }
         }
     }

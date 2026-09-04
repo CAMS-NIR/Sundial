@@ -3,7 +3,8 @@
 *English · [简体中文](README.zh-CN.md)*
 
 A small sun that sits on your desktop, showing live Claude Code session activity
-and how much of your usage allowance is left. macOS and Windows.
+and how much of your usage allowance is left. macOS and Windows, with the figures
+on an [Apple Watch](#on-your-wrist) too.
 
 **A subscription is not required.** The session half reads local files, so it
 works the moment you install it; only the two usage dials need Claude Max or Pro.
@@ -189,8 +190,9 @@ pretending the work finished.
   running, however, it does use CPU continuously** — full-frame custom drawing
   plus a transcript poll every 0.8 s, measured at roughly a third of one core
   (28–37% on macOS). On a laptop it will sit fairly high in Activity Monitor.
-  The macOS build stops entirely when the display sleeps; the Windows build does
-  not yet manage this.
+  On macOS the drawing stops entirely when the display sleeps, and the transcript
+  poll drops to once every 15 seconds — or stops too, if the watch app is not in
+  the picture. The Windows build does not yet manage any of this.
 
 ---
 
@@ -240,6 +242,14 @@ cd src
 ./icon/make-icons.sh          # light background
 ./icon/make-icons.sh dark     # dark background
 
+# Apple Watch, and the Mac app with iCloud (requires Xcode, XcodeGen and a Developer team)
+cd src-watch
+./build.sh mac          # Mac app signed with the iCloud entitlement → ../Sundial.app
+./build.sh watch        # watch app onto the paired Apple Watch (Developer Mode on)
+./build.sh sim          # watch app in the simulator with sample figures, plus a screenshot
+./build.sh testflight   # archive and upload the watch app to App Store Connect (TestFlight)
+./build.sh project      # only regenerate Sundial.xcodeproj, to open in Xcode
+
 # Windows build, cross-compiled on macOS (requires the .NET 10 SDK: brew install dotnet)
 cd src-windows
 ./build.sh x64           # win-x64
@@ -263,7 +273,14 @@ src/                        macOS build (Swift + AppKit)
   ├ Usage.swift             usage endpoint parsing and fetch scheduling
   ├ Auth.swift              OAuth PKCE and token storage
   ├ Model.swift / Theme.swift / Lang.swift
+  ├ Snapshot.swift          the wrist copy: what crosses to the watch (Foundation only, shared)
+  ├ Wrist.swift             writes the wrist copy to iCloud's key-value store
   └ icon/                   icon generator
+src-watch/                  Apple Watch app + complication, and the Xcode project for both platforms
+  ├ project.yml             XcodeGen spec: Mac app (from src/), watch app, widget, iOS stub for TestFlight
+  ├ Watch/ · Widget/        SwiftUI watch app and the WidgetKit complications
+  ├ Shared/                 store reader, palette, sample figures
+  └ build.sh                build, sign, install on the paired watch
 src-windows/                Windows build (C# + Avalonia)
   ├ src/Sundial.Core/       pure logic, no UI dependency — testable on macOS
   ├ src/Sundial.App/        Avalonia interface
@@ -273,6 +290,7 @@ src-windows/                Windows build (C# + Avalonia)
 extras/statusline/          Sundial for the status line — DeepSeek balance inside Claude Code
   ├ sundial-statusline.py   the script; no dependencies beyond python3
   └ test.py                 14 checks against a stub of DeepSeek's balance endpoint
+tests/                      standalone checks: snap geometry, DeepSeek parsing, the wrist copy
 dist/                       packaged builds produced by `./build.sh share`
 docs/                       images used by this README
   └ make-demo.swift         offscreen frame-by-frame renderer for the demo GIFs
@@ -305,6 +323,74 @@ remaining"** (the only account endpoint returns a money balance — billing is p
 tokens × price), and there is **no spend endpoint at all**, so spend can only be derived by watching
 the balance fall. See `extras/statusline/README.md`.
 
+## On your wrist
+
+<a id="apple-watch"></a>
+
+<p align="center">
+  <img src="docs/watch-sim.png" width="211"
+       alt="The watch app in the simulator: two dials, 42% and 71%, over a session card that is waiting for an answer">
+</p>
+
+The same figures on an Apple Watch: the two dials, the sessions, and a
+complication for the watch face. It is a watch-only app (no iPhone half), and
+it needs no configuration once installed — the Mac is doing all the work.
+
+**How it works.** The watch cannot see any of what Sundial reads. The usage
+token lives in the Mac's Keychain and the sign-in flow pastes a code from a
+browser, which a watch does not have; the transcripts are files under
+`~/.claude`. So the Mac stays the only reader of both, and every minute or so
+it writes a small digest — percentages, reset times, session titles and context
+figures, **never the token** — to iCloud's key-value store under your Apple ID.
+The watch app reads that store. Nothing passes through any server of ours;
+there is no account to make and nothing to point at anything.
+
+**What it shows.** Both dials with the sun between them — the same creature as
+on the Mac, rays breathing towards whichever dial is tighter and taking its
+colour at the tip, the body deepening and the expression souring with usage,
+grey and dozing when nothing runs, pulsing brighter while a session waits for
+you — then the plan name, one card per running or unread session (title, what
+it is doing, a live turn timer, the context dial), and which Mac wrote it and
+when. The sun animates only while the app is on screen. Past eight minutes without a write the figures are
+dimmed under a notice saying when the Mac was last heard from — a Mac that has
+gone to sleep stops writing, and a frozen figure shown as current would be a lie.
+
+**The complication** comes in the circular, corner, rectangular and inline
+families. WidgetKit refreshes complications on its own budget (roughly every
+fifteen minutes at best), so the face is "about right" and the app is where the
+live picture is; opening the app also reloads the complication straight away.
+
+**What it needs.**
+
+- The Mac build from the Xcode project (`src-watch/build.sh mac`), which is
+  signed with the iCloud entitlement. The `src/build.sh` builds cannot write to
+  iCloud and say so once in the log; everything else about them is unchanged.
+- The same Apple ID signed in to iCloud on the Mac and on the watch (via its
+  iPhone), with iCloud Drive on.
+- watchOS 10 or later.
+
+**Installing it on your own watch** needs an Apple Developer membership (the
+iCloud entitlement is tied to a team) and Developer Mode switched on on the
+watch (Settings › Privacy & Security › Developer Mode). Then:
+
+```bash
+cd src-watch
+./build.sh          # Mac app with iCloud → ../Sundial.app, and the watch app onto the paired watch
+```
+
+The first run registers the App IDs with the iCloud capability and your Mac
+and watch as development devices. If Xcode cannot reach the watch (the debug
+connection over Wi-Fi is temperamental), go through TestFlight instead:
+`./build.sh testflight` archives and uploads, and the TestFlight app on the
+iPhone installs it on the watch. That needs an app record on App Store Connect
+first (platform iOS, bundle id `com.cams-nir.sundial.watch`) — App Store Connect
+has no watchOS platform, so a watch-only app travels as an iOS app with no code
+that carries the watch app inside, which is also how Xcode's own template does it.
+
+To hand it to somebody else, distribute both halves through TestFlight or the
+stores from the same team: their Mac writes to their iCloud, their watch reads
+from it, and there is nothing for them to set up.
+
 ## Data and privacy
 
 The session half **only reads local files**. What it reads is set out below in
@@ -331,6 +417,9 @@ something sensitive, it is visible in screenshots and while screen-sharing.
   can read it.
 - Apart from the usage endpoint described below, nothing is sent anywhere. No
   analytics, no crash reporting.
+- With the watch build, the digest described in [On your wrist](#on-your-wrist)
+  goes to **your own** iCloud account: percentages, reset times, session titles
+  and context figures. The token does not; neither does any message text.
 
 ---
 
